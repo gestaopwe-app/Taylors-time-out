@@ -98,9 +98,10 @@ const DIAS=["Domingo","Segunda-feira","Terça-feira","Quarta-feira","Quinta-feir
 const HORAS={"Manhã":"10-17h","Noite":"17-24h"};
 
 async function api(action,payload){
-  let r;
-  try{r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json",apikey:KEY,Authorization:"Bearer "+KEY},body:JSON.stringify({action,token,payload:payload||{}})})}
-  catch(_){return {error:"Sem ligação à internet. Tenta de novo."}}
+  let r;const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),30000);
+  try{r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json",apikey:KEY,Authorization:"Bearer "+KEY},body:JSON.stringify({action,token,payload:payload||{}}),signal:ac.signal})}
+  catch(_){return {error:ac.signal.aborted?"A internet está muito lenta. O que escreveste continua aqui: tenta de novo.":"Sem ligação à internet. Tenta de novo."}}
+  finally{clearTimeout(tm)}
   let j=null;try{j=await r.json()}catch(_){}
   if(!r.ok||!j)return {error:"Não foi possível falar com o servidor. Tenta de novo."};
   if(j.auth===false){token=null;store.set("tto_token",null);D=null}
@@ -205,7 +206,16 @@ function vClose(){
     `<div class="row"><div class="n">${e(i.name)}</div><div class="seg" role="radiogroup" aria-label="${e(i.name)}">${Object.keys(LV).map(k=>`<label><input type="radio" name="c_${i.id}" value="${k}"><span>${k==="bastante"?"Bastante":k==="pouco"?"Pouco":"Acabou"}</span></label>`).join("")}</div></div>`).join("")}</div>`).join("")}
   ${extra("closing")}<label>Recado para o próximo turno <span class="opt">(opcional)</span><textarea name="note"></textarea></label>
   <button class="btn">Fechar turno</button></form>`;
+  restoreDraft();
 }
+const DKEY="tto_draft_close";
+const draftId=()=>D&&D.open_shift?[D.user.id,D.open_shift.id||"",D.open_shift.shift,D.open_shift.opened].join("|"):null;
+function saveDraft(f){const v={},chk=[];for(const el of f.elements){if(!el.name)continue;if(el.type==="checkbox"){if(el.checked)chk.push(el.value)}else if(el.type==="radio"){if(el.checked)v[el.name]=el.value}else v[el.name]=el.value}
+  store.set(DKEY,JSON.stringify({id:draftId(),at:Date.now(),v,chk}))}
+function restoreDraft(){let d=null;try{d=JSON.parse(store.get(DKEY)||"null")}catch(_){}
+  const f=$("form[data-f=close]");if(!f||!d||!d.v||d.id!==draftId()||Date.now()-d.at>72e6)return;let n=0;
+  for(const el of f.elements){if(!el.name)continue;if(el.type==="checkbox"){if((d.chk||[]).includes(el.value)){el.checked=true;n++}}else if(el.type==="radio"){if(d.v[el.name]===el.value){el.checked=true;n++}}else if(d.v[el.name]){el.value=d.v[el.name];n++}}
+  if(n){updTips(f);if(!f.querySelector(".msg")){const m=document.createElement("div");m.className="msg good";m.setAttribute("role","status");m.textContent="Recuperei o que já tinhas preenchido.";f.prepend(m)}}}
 function updTips(f){
   const t=num(f.tpa.value),c=num(f.toc.value)||0,s=num(f.sales_total.value),el=$("#tips");if(!el)return;
   if(t==null||s==null){el.className="tips";el.innerHTML="<span>Gratificação</span><span>—</span>";return}
@@ -458,7 +468,8 @@ function buildMaps(R){
 
 async function act(action,payload,okMsg){
   if(busy)return false;busy=true;const r=await api(action,payload);busy=false;
-  if(r.error){flash={t:"err",m:r.error};if(!token){boot();return false}render();return false}
+  if(r.error){flash={t:"err",m:r.error};if(!token){boot();return false}
+    if(subF&&subF.isConnected){inlineErr(subF,r.error);return false}render();return false}
   if(okMsg)flash={t:"good",m:okMsg};return true;
 }
 const after=()=>ML_TABS.includes(tab)&&view==="admin"?loadML():load();
@@ -509,6 +520,8 @@ document.addEventListener("click",async ev=>{
   if(a==="decide"){if(await act("request_decide",{id,status:b.dataset.s},"Pedido "+b.dataset.s+"."))load();return}
 });
 document.addEventListener("input",ev=>{if(ev.target.dataset.recq!==undefined){recQ=ev.target.value;const pos=ev.target.selectionStart;vRecipes();const i=$("[data-recq]");if(i){i.focus();i.setSelectionRange(pos,pos)}return}const f=ev.target.form;if(f&&f.dataset.f==="close"&&["tpa","toc","sales_total"].includes(ev.target.name))updTips(f)});
+const draftEv=ev=>{const f=ev.target.form;if(f&&f.dataset.f==="close")saveDraft(f)};
+document.addEventListener("input",draftEv);document.addEventListener("change",draftEv);
 document.addEventListener("change",async ev=>{
   const t=ev.target;
   if(t.dataset.ml!==undefined){mlMonth=t.value||null;return loadML()}
@@ -525,8 +538,10 @@ async function shrink(file){
   finally{URL.revokeObjectURL(url)}
 }
 function inlineErr(f,m){flash={t:"err",m};const old=f.querySelector(".msg");const d=document.createElement("div");d.innerHTML=fl();old?old.replaceWith(d.firstChild):f.prepend(d.firstChild);window.scrollTo(0,0)}
-document.addEventListener("submit",async ev=>{
-  ev.preventDefault();const f=ev.target,k=f.dataset.f,fd=new FormData(f),g=n=>(fd.get(n)||"").toString().trim(),btn=f.querySelector("button.btn:not([type=button])");
+let subF=null;
+document.addEventListener("submit",async ev=>{ev.preventDefault();subF=ev.target;try{await onSubmit(ev)}finally{subF=null}});
+async function onSubmit(ev){
+  const f=ev.target,k=f.dataset.f,fd=new FormData(f),g=n=>(fd.get(n)||"").toString().trim(),btn=f.querySelector("button.btn:not([type=button])");
   if(busy)return;if(btn)btn.disabled=true;const done=()=>{if(btn)btn.disabled=false};
   const ticked=fd.getAll("chk").map(String);
   const allTicked=kind=>ticked.length>=checks(kind).length||confirm(`Faltam ${checks(kind).length-ticked.length} passos da lista. Continuar mesmo assim?`);
@@ -544,7 +559,7 @@ document.addEventListener("submit",async ev=>{
     if(missing.length&&!confirm(`Faltam ${missing.length} artigos por contar (${missing.slice(0,4).join(", ")}${missing.length>4?"…":""}). Fechar mesmo assim?`))return done();
     const tips=r2(tpa+toc-sal);
     if(await act("shift_close",{tpa:String(tpa),toc:String(toc),sales_total:String(sal),note:g("note"),counts,answers:answers("closing",fd),checks:ticked},
-      tips<0?`Turno fechado. Diferença de caixa de ${eur(tips)}.`:`Turno fechado. Gratificação de ${eur(tips)}. Bom descanso!`)){view="home";return load()}return done()}
+      tips<0?`Turno fechado. Diferença de caixa de ${eur(tips)}.`:`Turno fechado. Gratificação de ${eur(tips)}. Bom descanso!`)){store.set(DKEY,null);view="home";return load()}return done()}
   if(k==="alert"){if(await act("alert",{item_id:g("item_id"),note:g("note"),answers:answers("alert",fd)},"Aviso enviado. Obrigado!")){view="home";return load()}return done()}
   if(k==="cash"){const v=num(g("amount"));if(v==null||v<=0){inlineErr(f,"O valor tem de ser um número maior que zero.");return done()}
     if(await act("cash_move",{kind:g("kind"),amount:String(v),description:g("description")},"Movimento registado.")){return load()}return done()}
@@ -577,7 +592,7 @@ document.addEventListener("submit",async ev=>{
     if(await act("question_save",p,"Pergunta guardada.")){edit=null;return load()}return done()}
   if(k==="user"){const p={id:g("id"),name:g("name"),pin:g("pin")};if(fd.has("active"))p.active=g("active")!=="false";
     if(await act("user_save",p,"Guardado.")){edit=null;return load()}return done()}
-});
+}
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 boot();
 </script>
